@@ -16,6 +16,14 @@ export default function (services: NodeServices, router: IRouter, dataSourceEnab
       path: NODE_API._SNAPSHOTS,
       validate: {
         query: schema.object({
+          from: schema.maybe(schema.number()),
+          size: schema.maybe(schema.number()),
+          sortField: schema.maybe(schema.string()),
+          sortOrder: schema.maybe(schema.string()),
+          searchQuery: schema.maybe(schema.string()),
+          repository: schema.maybe(schema.string()),
+          status: schema.maybe(schema.string()),
+          policy: schema.maybe(schema.string()),
           ...(dataSourceEnabled ? { dataSourceId: schema.string() } : {}),
         }),
       },

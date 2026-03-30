@@ -22,9 +22,9 @@ import { DocumentSMPolicy, DocumentSMPolicyWithMetadata, SMPolicy, Snapshot } fr
 import { MDSEnabledClientService } from "./MDSEnabledClientService";
 
 export default class SnapshotManagementService extends MDSEnabledClientService {
-  getAllSnapshotsWithPolicy = async (): Promise<ServerResponse<GetSnapshotsResponse>> => {
+  getAllSnapshotsWithPolicy = async (queryObject?: HttpFetchQuery): Promise<ServerResponse<GetSnapshotsResponse>> => {
     let url = `..${NODE_API._SNAPSHOTS}`;
-    const query = this.patchQueryObjectWithDataSourceId({});
+    const query = this.patchQueryObjectWithDataSourceId(queryObject || {});
     const params = query ? { query } : {};
     const response = (await this.httpClient.get(url, params)) as ServerResponse<GetSnapshotsResponse>;
     return response;

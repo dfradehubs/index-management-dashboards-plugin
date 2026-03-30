@@ -38,6 +38,26 @@ export default class SnapshotManagementService extends MDSEnabledClientService {
     response: OpenSearchDashboardsResponseFactory
   ): Promise<IOpenSearchDashboardsResponse<ServerResponse<GetSnapshotsResponse>>> => {
     try {
+      const {
+        from = 0,
+        size = 20,
+        sortField = "end_epoch",
+        sortOrder = "desc",
+        searchQuery,
+        repository: filterRepository,
+        status: filterStatus,
+        policy: filterPolicy,
+      } = request.query as {
+        from?: number;
+        size?: number;
+        sortField?: string;
+        sortOrder?: string;
+        searchQuery?: string;
+        repository?: string;
+        status?: string;
+        policy?: string;
+      };
+
       // if no repository input, we need to first get back all repositories
       const getRepositoryRes = await this.catRepositories(context, request, response);
       let repositories: string[];
@@ -53,37 +73,82 @@ export default class SnapshotManagementService extends MDSEnabledClientService {
         });
       }
 
+      // If filtering by repository, only fetch from that repository
+      const reposToFetch = filterRepository
+        ? repositories.filter((r) => r === filterRepository)
+        : repositories;
+
       const callWithRequest = this.getClientBasedOnDataSource(context, request);
       let snapshots: CatSnapshotWithRepoAndPolicy[] = [];
-      for (let i = 0; i < repositories.length; i++) {
-        const res: GetSnapshotResponse = await callWithRequest("snapshot.get", {
-          repository: repositories[i],
-          snapshot: "_all",
-          ignore_unavailable: true,
-        });
-        const snapshotWithPolicy: CatSnapshotWithRepoAndPolicy[] = res.snapshots.map((s: GetSnapshot) => ({
-          id: s.snapshot,
-          status: s.state,
-          start_epoch: s.start_time_in_millis,
-          end_epoch: s.end_time_in_millis,
-          duration: s.duration_in_millis,
-          indices: s.indices.length,
-          successful_shards: s.shards.successful,
-          failed_shards: s.shards.failed,
-          total_shards: s.shards.total,
-          repository: repositories[i],
-          policy: s.metadata?.sm_policy,
-        }));
-        snapshots = [...snapshots, ...snapshotWithPolicy];
+      for (let i = 0; i < reposToFetch.length; i++) {
+        try {
+          const res: GetSnapshotResponse = await callWithRequest("snapshot.get", {
+            repository: reposToFetch[i],
+            snapshot: "_all",
+            ignore_unavailable: true,
+          });
+          const snapshotWithPolicy: CatSnapshotWithRepoAndPolicy[] = res.snapshots.map((s: GetSnapshot) => ({
+            id: s.snapshot,
+            status: s.state,
+            start_epoch: s.start_time_in_millis,
+            end_epoch: s.end_time_in_millis,
+            duration: s.duration_in_millis,
+            indices: s.indices.length,
+            successful_shards: s.shards.successful,
+            failed_shards: s.shards.failed,
+            total_shards: s.shards.total,
+            repository: reposToFetch[i],
+            policy: s.metadata?.sm_policy,
+          }));
+          snapshots = [...snapshots, ...snapshotWithPolicy];
+        } catch (repoErr) {
+          // Skip repositories that fail (e.g., unavailable) and continue with the rest
+          console.error(`Index Management - SnapshotManagementService - failed to get snapshots from repo ${reposToFetch[i]}:`, repoErr);
+        }
       }
+
+      // Apply search filter
+      if (searchQuery) {
+        const query = searchQuery.toLowerCase();
+        snapshots = snapshots.filter((s) => s.id.toLowerCase().includes(query));
+      }
+
+      // Apply status filter
+      if (filterStatus) {
+        const statuses = filterStatus.split(",");
+        snapshots = snapshots.filter((s) => statuses.includes(s.status));
+      }
+
+      // Apply policy filter
+      if (filterPolicy) {
+        const policies = filterPolicy.split(",");
+        snapshots = snapshots.filter((s) => s.policy && policies.includes(s.policy));
+      }
+
+      const totalSnapshots = snapshots.length;
+
+      // Sort
+      const sortFieldKey = sortField as keyof CatSnapshotWithRepoAndPolicy;
+      snapshots.sort((a, b) => {
+        const aVal = a[sortFieldKey];
+        const bVal = b[sortFieldKey];
+        if (aVal === undefined || aVal === null) return 1;
+        if (bVal === undefined || bVal === null) return -1;
+        if (aVal < bVal) return sortOrder === "asc" ? -1 : 1;
+        if (aVal > bVal) return sortOrder === "asc" ? 1 : -1;
+        return 0;
+      });
+
+      // Paginate
+      const paginatedSnapshots = snapshots.slice(from, from + size);
 
       return response.custom({
         statusCode: 200,
         body: {
           ok: true,
           response: {
-            snapshots: snapshots,
-            totalSnapshots: snapshots.length,
+            snapshots: paginatedSnapshots,
+            totalSnapshots,
           },
         },
       });

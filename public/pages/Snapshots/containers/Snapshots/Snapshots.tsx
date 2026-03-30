@@ -8,6 +8,7 @@ import _ from "lodash";
 import { RouteComponentProps } from "react-router-dom";
 import {
   EuiSmallButton,
+  EuiBasicTable,
   EuiInMemoryTable,
   EuiLink,
   EuiTableFieldDataColumnType,
@@ -24,6 +25,8 @@ import {
   EuiButton,
   EuiPanel,
   EuiToolTip,
+  EuiCompressedFieldSearch,
+  Direction,
 } from "@elastic/eui";
 import { FieldValueSelectionFilterConfigType } from "@elastic/eui/src/components/search_bar/filters/field_value_selection_filter";
 import { CoreServicesContext } from "../../../../components/core_services";
@@ -56,6 +59,7 @@ interface SnapshotsProps extends RouteComponentProps, DataSourceMenuProperties {
 
 interface SnapshotsState extends DataSourceMenuProperties {
   snapshots: SnapshotsWithRepoAndPolicy[];
+  totalSnapshots: number;
   existingPolicyNames: string[];
   loadingSnapshots: boolean;
   snapshotPanel: boolean;
@@ -79,6 +83,13 @@ interface SnapshotsState extends DataSourceMenuProperties {
   isDeleteModalVisible: boolean;
   isPopoverOpen: boolean;
   useNewUX: boolean;
+
+  // Pagination state
+  from: number;
+  size: number;
+  sortField: keyof SnapshotsWithRepoAndPolicy;
+  sortOrder: Direction;
+  searchQuery: string;
 }
 
 export class Snapshots extends MDSEnabledComponent<SnapshotsProps, SnapshotsState> {
@@ -93,6 +104,7 @@ export class Snapshots extends MDSEnabledComponent<SnapshotsProps, SnapshotsStat
     this.state = {
       ...this.state,
       snapshots: [],
+      totalSnapshots: 0,
       existingPolicyNames: [],
       loadingSnapshots: false,
       snapshotPanel: true,
@@ -111,6 +123,11 @@ export class Snapshots extends MDSEnabledComponent<SnapshotsProps, SnapshotsStat
       isDeleteModalVisible: false,
       isPopoverOpen: false,
       useNewUX: useNewUX,
+      from: 0,
+      size: 20,
+      sortField: "end_epoch",
+      sortOrder: "desc",
+      searchQuery: "",
     };
 
     this.columns = [
@@ -188,24 +205,54 @@ export class Snapshots extends MDSEnabledComponent<SnapshotsProps, SnapshotsStat
     }
   }
 
-  static getQueryObjectFromState({ dataSourceId, multiDataSourceEnabled }: SnapshotsState) {
+  static getQueryObjectFromState({ dataSourceId, multiDataSourceEnabled, from, size, sortField, sortOrder, searchQuery }: SnapshotsState) {
     return {
       ...(multiDataSourceEnabled ? { dataSourceId } : {}),
+      from,
+      size,
+      sortField,
+      sortOrder,
+      searchQuery,
     };
   }
+
+  onTableChange = ({ page: tablePage, sort }: any) => {
+    const { index: pageIndex, size } = tablePage || {};
+    const { field: sortField, direction: sortOrder } = sort || {};
+    const newState: Partial<SnapshotsState> = {};
+    if (pageIndex !== undefined) newState.from = pageIndex * size;
+    if (size !== undefined) newState.size = size;
+    if (sortField) newState.sortField = sortField;
+    if (sortOrder) newState.sortOrder = sortOrder;
+    this.setState(newState as any);
+  };
+
+  onSearchChange = _.debounce((searchQuery: string) => {
+    this.setState({ searchQuery, from: 0 });
+  }, 300);
 
   getSnapshots = async () => {
     this.setState({ loadingSnapshots: true, message: "Loading snapshots..." });
 
     try {
       const { snapshotManagementService } = this.props;
-      const response = await snapshotManagementService.getAllSnapshotsWithPolicy();
+      const { from, size, sortField, sortOrder, searchQuery } = this.state;
+      const queryObject: Record<string, any> = {
+        from,
+        size,
+        sortField,
+        sortOrder,
+      };
+      if (searchQuery) {
+        queryObject.searchQuery = searchQuery;
+      }
+      const response = await snapshotManagementService.getAllSnapshotsWithPolicy(queryObject);
       if (response.ok) {
-        const { snapshots } = response.response;
+        const { snapshots, totalSnapshots } = response.response;
         const existingPolicyNames = [
           ...new Set(snapshots.filter((snapshot) => !!snapshot.policy).map((snapshot) => snapshot.policy)),
         ] as string[];
-        this.setState({ snapshots, existingPolicyNames });
+        this.setState({ snapshots, totalSnapshots, existingPolicyNames });
       } else {
         const message = JSON.parse(response.error).error.root_cause[0].reason;
         const trimmedMessage = message.slice(message.indexOf("]") + 1, message.indexOf(".") + 1);
@@ -575,43 +622,61 @@ export class Snapshots extends MDSEnabledComponent<SnapshotsProps, SnapshotsStat
       } as TopNavControlDescriptionData,
     ];
 
+    const { from: stateFrom, size: stateSize, sortField: stateSortField, sortOrder: stateSortOrder, totalSnapshots } = this.state;
+    const pageIndex = Math.floor(stateFrom / stateSize);
+    const pagination = {
+      pageIndex,
+      pageSize: stateSize,
+      totalItemCount: totalSnapshots,
+      pageSizeOptions: [10, 20, 50, 100],
+    };
+    const sorting = {
+      sort: {
+        field: stateSortField,
+        direction: stateSortOrder,
+      },
+    };
+
+    const searchBar = (
+      <EuiCompressedFieldSearch
+        placeholder="Search snapshot"
+        incremental={false}
+        onSearch={(value: string) => this.onSearchChange(value)}
+        style={{ marginBottom: 16 }}
+      />
+    );
+
     const snapshotTable = () => {
       return !useNewUX ? (
         <ContentPanel title={showTitle} actions={useActions} subTitleText={useSubTitle}>
-          <EuiInMemoryTable
+          {searchBar}
+          <EuiBasicTable
             items={snapshots}
             itemId={(item) => `${item.repository}:${item.id}`}
             columns={this.columns}
-            pagination={true}
-            sorting={{
-              sort: {
-                field: "end_epoch",
-                direction: "desc",
-              },
-            }}
+            pagination={pagination}
+            sorting={sorting}
+            onChange={this.onTableChange}
             isSelectable={true}
             selection={{ onSelectionChange: this.onSelectionChange }}
-            search={search}
             loading={loadingSnapshots}
+            noItemsMessage={loadingSnapshots ? "Loading snapshots..." : "No snapshots found"}
           />
         </ContentPanel>
       ) : (
         <EuiPanel>
-          <EuiInMemoryTable
+          {searchBar}
+          <EuiBasicTable
             items={snapshots}
             itemId={(item) => `${item.repository}:${item.id}`}
             columns={this.columns}
-            pagination={true}
-            sorting={{
-              sort: {
-                field: "end_epoch",
-                direction: "desc",
-              },
-            }}
+            pagination={pagination}
+            sorting={sorting}
+            onChange={this.onTableChange}
             isSelectable={true}
             selection={{ onSelectionChange: this.onSelectionChange }}
-            search={search}
             loading={loadingSnapshots}
+            noItemsMessage={loadingSnapshots ? "Loading snapshots..." : "No snapshots found"}
           />
         </EuiPanel>
       );
